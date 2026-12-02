@@ -1886,7 +1886,15 @@ export default function EternalPackagingERPWorkspace() {
       });
 
       const currentInv = salesInvoices.find((i) => i.id === payForm.invoiceId);
-      const newBayar = Number(currentInv?.bayar || 0) + Number(payForm.amount);
+      const { data: invPayments } = await supabase
+        .from('penerimaan_penjualan')
+        .select('total_bayar')
+        .eq('faktur_id', payForm.invoiceId);
+      const summedPayments = (invPayments || []).reduce((acc, p) => acc + Number(p.total_bayar || 0), 0);
+      const newBayar = Math.max(
+        Number(currentInv?.bayar || 0) + Number(payForm.amount),
+        summedPayments + Number(currentInv?.uang_muka_digunakan || 0)
+      );
       const totalAkhir = Number(currentInv?.total_akhir || 0);
       const isLunasNow = newBayar >= totalAkhir;
 
@@ -1898,12 +1906,13 @@ export default function EternalPackagingERPWorkspace() {
         })
         .eq('id', payForm.invoiceId);
 
-      // Sinkronkan status bayar di Pesanan Penjualan (PO) jika faktur ini terhubung ke pesanan
+      // Sinkronkan status bayar & uang_muka di Pesanan Penjualan (PO) jika faktur ini terhubung ke pesanan
       if (currentInv?.pesanan_id) {
         await supabase
           .from('pesanan_penjualan')
           .update({
-            status_bayar: isLunasNow ? 'LUNAS' : 'BELUM_BAYAR',
+            uang_muka: newBayar,
+            status_bayar: isLunasNow ? 'LUNAS' : newBayar > 0 ? 'SEBAGIAN_DP' : 'BELUM_BAYAR',
           })
           .eq('id', currentInv.pesanan_id);
       }
@@ -2123,7 +2132,15 @@ export default function EternalPackagingERPWorkspace() {
         );
       } else if (sourceType === 'SI' && invoiceId) {
         const currentInvoice = salesInvoices.find((i) => i.id === invoiceId);
-        const newBayar = Number(currentInvoice?.bayar || 0) + Number(amount);
+        const { data: invPayments } = await supabase
+          .from('penerimaan_penjualan')
+          .select('total_bayar')
+          .eq('faktur_id', invoiceId);
+        const summedPayments = (invPayments || []).reduce((acc, p) => acc + Number(p.total_bayar || 0), 0);
+        const newBayar = Math.max(
+          Number(currentInvoice?.bayar || 0) + Number(amount),
+          summedPayments + Number(currentInvoice?.uang_muka_digunakan || 0)
+        );
         const totalInv = Number(currentInvoice?.total_akhir || 0);
         const statusInv = newBayar >= totalInv ? 'LUNAS' : 'PIUTANG';
 
@@ -2136,11 +2153,22 @@ export default function EternalPackagingERPWorkspace() {
           .eq('id', invoiceId);
         if (siUpdErr) throw siUpdErr;
 
-        if (statusInv === 'LUNAS' && currentInvoice?.pesanan_id) {
+        if (currentInvoice?.pesanan_id) {
+          const poStatusBayar =
+            statusInv === 'LUNAS' ? 'LUNAS' : newBayar > 0 ? 'SEBAGIAN_DP' : 'BELUM_BAYAR';
           await supabase
             .from('pesanan_penjualan')
-            .update({ status_bayar: 'LUNAS' })
+            .update({
+              uang_muka: newBayar,
+              status_bayar: poStatusBayar,
+            })
             .eq('id', currentInvoice.pesanan_id);
+
+          setSoForm((prev) =>
+            prev.editingId === currentInvoice.pesanan_id
+              ? { ...prev, uangMuka: newBayar, statusBayar: poStatusBayar }
+              : prev
+          );
         }
       }
 
@@ -2212,41 +2240,87 @@ export default function EternalPackagingERPWorkspace() {
   // ========================================================
   // ACCURATE ONLINE: DELETE TRANSACTIONS (CASCADING SUPABASE)
   // ========================================================
+  // Helper sinkronisasi ulang total bayar PO/Invoice dari tabel penerimaan_penjualan setelah penghapusan
+  const syncPaymentDeletionEffects = async ({ noBukti, pesananId, fakturId }) => {
+    if (noBukti) {
+      try {
+        const { data: jList } = await supabase
+          .from('jurnal')
+          .select('id')
+          .eq('no_jurnal', `JU.${noBukti}`);
+        for (const j of jList || []) {
+          await deleteJournalEntry(j.id);
+        }
+      } catch (jErr) {
+        console.warn('Skip delete journal:', jErr);
+      }
+    }
+
+    let linkedOrderId = pesananId || null;
+    if (fakturId) {
+      const inv = salesInvoices.find((i) => i.id === fakturId);
+      if (inv) {
+        const { data: remPays } = await supabase
+          .from('penerimaan_penjualan')
+          .select('total_bayar')
+          .eq('faktur_id', fakturId);
+        const summedPays = (remPays || []).reduce((acc, r) => acc + Number(r.total_bayar || 0), 0);
+        const newBayar = summedPays + Number(inv.uang_muka_digunakan || 0);
+        const totalAkhir = Number(inv.total_akhir || 0);
+        const statusInv = newBayar >= totalAkhir && totalAkhir > 0 ? 'LUNAS' : 'PIUTANG';
+
+        await supabase
+          .from('penjualan')
+          .update({ bayar: newBayar, status: statusInv })
+          .eq('id', fakturId);
+
+        if (inv.pesanan_id) {
+          linkedOrderId = inv.pesanan_id;
+          const order = salesOrders.find((o) => o.id === inv.pesanan_id);
+          const totalOrder = Number(order?.total || totalAkhir || 0);
+          const poStatusBayar =
+            newBayar >= totalOrder && totalOrder > 0
+              ? 'LUNAS'
+              : newBayar > 0
+              ? 'SEBAGIAN_DP'
+              : 'BELUM_BAYAR';
+          await supabase
+            .from('pesanan_penjualan')
+            .update({ uang_muka: newBayar, status_bayar: poStatusBayar })
+            .eq('id', inv.pesanan_id);
+        }
+      }
+    }
+
+    if (linkedOrderId && !fakturId) {
+      const order = salesOrders.find((o) => o.id === linkedOrderId);
+      if (order) {
+        const { data: remOrderPays } = await supabase
+          .from('penerimaan_penjualan')
+          .select('total_bayar')
+          .eq('pesanan_id', linkedOrderId);
+        const newUangMuka = (remOrderPays || []).reduce((acc, r) => acc + Number(r.total_bayar || 0), 0);
+        const statusBayar =
+          newUangMuka >= Number(order.total || 0) && Number(order.total || 0) > 0
+            ? 'LUNAS'
+            : newUangMuka > 0
+            ? 'SEBAGIAN_DP'
+            : 'BELUM_BAYAR';
+        await supabase
+          .from('pesanan_penjualan')
+          .update({ uang_muka: newUangMuka, status_bayar: statusBayar })
+          .eq('id', linkedOrderId);
+      }
+    }
+  };
+
   const handleDeleteDP = async (id, noBukti, pesananId, amount, fakturId) => {
     setLoading(true);
     try {
-      await supabase.from('penerimaan_penjualan').delete().eq('id', id);
+      const { error: dErr } = await supabase.from('penerimaan_penjualan').delete().eq('id', id);
+      if (dErr) throw dErr;
 
-      if (pesananId) {
-        const order = salesOrders.find((o) => o.id === pesananId);
-        if (order) {
-          const newUangMuka = Math.max(0, Number(order.uang_muka || 0) - Number(amount || 0));
-          const statusBayar =
-            newUangMuka >= order.total ? 'LUNAS' : newUangMuka > 0 ? 'SEBAGIAN_DP' : 'BELUM_BAYAR';
-          await supabase
-            .from('pesanan_penjualan')
-            .update({
-              uang_muka: newUangMuka,
-              status_bayar: statusBayar,
-            })
-            .eq('id', pesananId);
-        }
-      }
-
-      if (fakturId) {
-        const inv = salesInvoices.find((i) => i.id === fakturId);
-        if (inv) {
-          const newBayar = Math.max(0, Number(inv.bayar || 0) - Number(amount || 0));
-          const statusInv = newBayar >= inv.total_akhir ? 'LUNAS' : 'PIUTANG';
-          await supabase
-            .from('penjualan')
-            .update({
-              bayar: newBayar,
-              status: statusInv,
-            })
-            .eq('id', fakturId);
-        }
-      }
+      await syncPaymentDeletionEffects({ noBukti, pesananId, fakturId });
 
       showToast(`Uang Muka ${noBukti} berhasil dihapus permanen dari Supabase!`, 'success', 'DP Dihapus');
       setDeleteConfirmDoc(null);
@@ -2623,30 +2697,15 @@ export default function EternalPackagingERPWorkspace() {
   const handleDeletePayment = async (id, noDoc, fakturId, amount) => {
     setLoading(true);
     try {
+      const targetPay = salesPayments.find((p) => p.id === id);
       const { error: pErr } = await supabase.from('penerimaan_penjualan').delete().eq('id', id);
       if (pErr) throw pErr;
 
-      if (fakturId) {
-        const inv = salesInvoices.find((i) => i.id === fakturId);
-        if (inv) {
-          const newBayar = Math.max(0, Number(inv.bayar || 0) - Number(amount || 0));
-          const totalAkhir = Number(inv.total_akhir || 0);
-          const statusInv = newBayar >= totalAkhir ? 'LUNAS' : 'PIUTANG';
-          await supabase
-            .from('penjualan')
-            .update({
-              bayar: newBayar,
-              status: statusInv,
-            })
-            .eq('id', fakturId);
-        }
-      }
-
-      try {
-        await deleteJournalEntry('PENERIMAAN_PENJUALAN', noDoc);
-      } catch (jErr) {
-        console.warn('Skip delete journal:', jErr);
-      }
+      await syncPaymentDeletionEffects({
+        noBukti: noDoc,
+        pesananId: targetPay?.pesanan_id || null,
+        fakturId: fakturId || targetPay?.faktur_id || null,
+      });
 
       showToast(`Penerimaan Pembayaran ${noDoc} berhasil dihapus dari Supabase!`, 'success', 'Pelunasan Terhapus');
       setDeleteConfirmDoc(null);
@@ -6330,7 +6389,12 @@ export default function EternalPackagingERPWorkspace() {
                                   )}
                                   {cols.total !== false && (
                                     <td className={`${densityClass} text-right font-bold text-slate-900 font-mono border-r border-slate-100/80`}>
-                                      Rp {Number(i.total_akhir || 0).toLocaleString('id-ID')}
+                                      <div>Rp {Number(i.total_akhir || 0).toLocaleString('id-ID')}</div>
+                                      {i.status !== 'LUNAS' && Number(i.bayar || 0) > 0 && (
+                                        <div className="text-[10px] font-semibold text-amber-800 mt-0.5">
+                                          DP/Bayar: Rp {Number(i.bayar || 0).toLocaleString('id-ID')} • Sisa: Rp {Math.max(0, Number(i.total_akhir || 0) - Number(i.bayar || 0)).toLocaleString('id-ID')}
+                                        </div>
+                                      )}
                                     </td>
                                   )}
                                   {cols.statusBayar !== false && (
@@ -6340,10 +6404,16 @@ export default function EternalPackagingERPWorkspace() {
                                           className={`inline-flex items-center px-2 py-0.5 rounded-full text-[10px] font-bold border ${
                                             i.status === 'LUNAS'
                                               ? 'bg-emerald-50 text-emerald-800 border-emerald-300'
+                                              : Number(i.bayar || 0) > 0
+                                              ? 'bg-amber-50 text-amber-900 border-amber-300'
                                               : 'bg-rose-50 text-rose-800 border-rose-300'
                                           }`}
                                         >
-                                          {i.status === 'LUNAS' ? 'Lunas Penuh' : 'Belum Lunas (Piutang)'}
+                                          {i.status === 'LUNAS'
+                                            ? 'Lunas Penuh'
+                                            : Number(i.bayar || 0) > 0
+                                            ? 'Sebagian Bayar (Piutang)'
+                                            : 'Belum Lunas (Piutang)'}
                                         </span>
                                         {i.status === 'PIUTANG' && (
                                           <button
@@ -8855,50 +8925,70 @@ export default function EternalPackagingERPWorkspace() {
                             </td>
                           </tr>
                         ) : (
-                          salesOrders.slice(0, 5).map((s) => (
-                            <tr
-                              key={s.id}
-                              onClick={() => {
-                                handleOpenSO(s);
-                                openTab('so', 'Pesanan Penjualan (PO)', 'so', 'form');
-                              }}
-                              className="hover:bg-emerald-50/40 cursor-pointer transition-colors"
-                            >
-                              <td className="py-2 px-3 font-mono font-bold text-emerald-950 border-r border-slate-100">
-                                {s.no_pesanan}
-                              </td>
-                              <td className="py-2 px-3 font-semibold text-slate-900 border-r border-slate-100 truncate max-w-[150px]">
-                                {s.customer?.nama || '-'}
-                              </td>
-                              <td className="py-2 px-3 text-right font-mono font-bold text-slate-900 border-r border-slate-100">
-                                Rp {Number(s.total || 0).toLocaleString('id-ID')}
-                              </td>
-                              <td className="py-2 px-2 text-center border-r border-slate-100">
-                                <span
-                                  className={`px-1.5 py-0.5 rounded text-[10px] font-bold border ${
-                                    s.status_bayar === 'LUNAS'
-                                      ? 'bg-emerald-50 text-emerald-900 border-emerald-300'
-                                      : s.status_bayar === 'SEBAGIAN_DP'
-                                      ? 'bg-amber-50 text-amber-900 border-amber-300'
-                                      : 'bg-rose-50 text-rose-900 border-rose-300'
-                                  }`}
-                                >
-                                  {s.status_bayar || 'BELUM BAYAR'}
-                                </span>
-                              </td>
-                              <td className="py-2 px-2 text-center">
-                                <span
-                                  className={`px-1.5 py-0.5 rounded text-[10px] font-bold border ${
-                                    s.status === 'SELESAI'
-                                      ? 'bg-emerald-50 text-emerald-900 border-emerald-300'
-                                      : 'bg-amber-50 text-amber-900 border-amber-300'
-                                  }`}
-                                >
-                                  {s.status || 'MENUNGGU'}
-                                </span>
-                              </td>
-                            </tr>
-                          ))
+                          salesOrders.slice(0, 5).map((s) => {
+                            const totalNilai = Number(s.total || 0);
+                            const linkedInv = salesInvoices.find(
+                              (inv) => inv.pesanan_id === s.id || (inv.catatan && s.no_pesanan && inv.catatan.includes(s.no_pesanan))
+                            );
+                            const paidAmt = Math.max(Number(s.uang_muka || 0), Number(linkedInv?.bayar || 0));
+                            const sisaTagihan = Math.max(0, totalNilai - paidAmt);
+                            const effectiveBayarStatus =
+                              s.status_bayar === 'LUNAS' || linkedInv?.status === 'LUNAS' || (paidAmt >= totalNilai && totalNilai > 0)
+                                ? 'LUNAS'
+                                : s.status_bayar === 'SEBAGIAN_DP' || paidAmt > 0
+                                ? 'SEBAGIAN_DP'
+                                : 'BELUM_BAYAR';
+
+                            return (
+                              <tr
+                                key={s.id}
+                                onClick={() => {
+                                  handleOpenSO(s);
+                                  openTab('so', 'Pesanan Penjualan (PO)', 'so', 'form');
+                                }}
+                                className="hover:bg-emerald-50/40 cursor-pointer transition-colors"
+                              >
+                                <td className="py-2 px-3 font-mono font-bold text-emerald-950 border-r border-slate-100">
+                                  {s.no_pesanan}
+                                </td>
+                                <td className="py-2 px-3 font-semibold text-slate-900 border-r border-slate-100 truncate max-w-[150px]">
+                                  {s.customer?.nama || '-'}
+                                </td>
+                                <td className="py-2 px-3 text-right font-mono font-bold text-slate-900 border-r border-slate-100">
+                                  <div>Rp {totalNilai.toLocaleString('id-ID')}</div>
+                                  {effectiveBayarStatus === 'SEBAGIAN_DP' && paidAmt > 0 && (
+                                    <div className="text-[10px] font-semibold text-amber-800 mt-0.5">
+                                      DP: Rp {paidAmt.toLocaleString('id-ID')} • Sisa: Rp {sisaTagihan.toLocaleString('id-ID')}
+                                    </div>
+                                  )}
+                                </td>
+                                <td className="py-2 px-2 text-center border-r border-slate-100">
+                                  <span
+                                    className={`px-1.5 py-0.5 rounded text-[10px] font-bold border ${
+                                      effectiveBayarStatus === 'LUNAS'
+                                        ? 'bg-emerald-50 text-emerald-900 border-emerald-300'
+                                        : effectiveBayarStatus === 'SEBAGIAN_DP'
+                                        ? 'bg-amber-50 text-amber-900 border-amber-300'
+                                        : 'bg-rose-50 text-rose-900 border-rose-300'
+                                    }`}
+                                  >
+                                    {effectiveBayarStatus === 'SEBAGIAN_DP' ? 'SEBAGIAN DP' : effectiveBayarStatus}
+                                  </span>
+                                </td>
+                                <td className="py-2 px-2 text-center">
+                                  <span
+                                    className={`px-1.5 py-0.5 rounded text-[10px] font-bold border ${
+                                      s.status === 'SELESAI'
+                                        ? 'bg-emerald-50 text-emerald-900 border-emerald-300'
+                                        : 'bg-amber-50 text-amber-900 border-amber-300'
+                                    }`}
+                                  >
+                                    {s.status || 'MENUNGGU'}
+                                  </span>
+                                </td>
+                              </tr>
+                            );
+                          })
                         )}
                       </tbody>
                     </table>
