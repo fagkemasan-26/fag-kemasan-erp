@@ -1406,20 +1406,24 @@ export default function EternalPackagingERPWorkspace() {
       }));
       await supabase.from('pengiriman_pesanan_detail').insert(details);
 
-      // Potong stok produk di gudang secara realtime dan catat di riwayat_stok
+      // Potong stok produk di gudang secara realtime dan catat di riwayat_stok (agregasi per produk_id)
+      const doQtyByProd = {};
       for (const item of doForm.items) {
-        const prod = products.find((p) => p.id === item.id);
+        doQtyByProd[item.id] = (doQtyByProd[item.id] || 0) + Number(item.qty || 0);
+      }
+      for (const [produkId, totalQty] of Object.entries(doQtyByProd)) {
+        const prod = products.find((p) => p.id === produkId);
         const currentStok = Number(prod?.stok || 0);
-        const newStok = Math.max(0, currentStok - Number(item.qty || 0));
+        const newStok = Math.max(0, currentStok - totalQty);
         await supabase
           .from('produk')
           .update({ stok: newStok, updated_at: new Date().toISOString() })
-          .eq('id', item.id);
+          .eq('id', produkId);
 
         await supabase.from('riwayat_stok').insert({
-          produk_id: item.id,
+          produk_id: produkId,
           tipe: 'PENGIRIMAN_DO',
-          qty: -Number(item.qty || 0),
+          qty: -totalQty,
           stok_akhir: newStok,
           keterangan: `Pengiriman via ${doForm.ekspedisi || 'Armada FAG'} (Surat Jalan ${docNo})`,
           no_referensi: docNo,

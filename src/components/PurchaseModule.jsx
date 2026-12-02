@@ -467,37 +467,31 @@ export default function PurchaseModule({
     }
   };
 
-  // Add Item to current active form and immediately open Item Detail Modal
+  // Add Item to current active form as a NEW line item (supports duplicate SKUs with different prices/notes)
   const handleAddItemToCurrentForm = (prod) => {
     const formType = activeTab === 'po_beli' ? 'PO' : activeTab === 'ri_beli' ? 'RI' : 'FB';
+    const uniqueRowId = `${prod.id || 'item'}_${Date.now()}_${Math.random().toString(36).substring(2, 6)}`;
 
-    let currentItems = [];
-    if (activeTab === 'po_beli') currentItems = poForm.items;
-    else if (activeTab === 'ri_beli') currentItems = riForm.items;
-    else if (activeTab === 'pi_beli') currentItems = piForm.items;
-
-    const existingIndex = currentItems.findIndex((i) => i.id === prod.id);
-    const existingItem = existingIndex >= 0 ? currentItems[existingIndex] : null;
-
-    const modalItem = existingItem
-      ? { ...existingItem, qty: Number(existingItem.qty || 1) + 1 }
-      : {
-          id: prod.id,
-          kode_sku: prod.kode_sku,
-          nama: prod.nama,
-          satuan: prod.satuan || 'Pcs',
-          qty: 1,
-          harga_beli: Number(prod.harga_beli || 0),
-          diskonPersen: 0,
-          diskonRp: 0,
-          catatan: formType === 'RI' ? 'Kondisi Baik' : '',
-        };
+    const modalItem = {
+      rowId: uniqueRowId,
+      id: prod.id,
+      kode_sku: prod.kode_sku,
+      nama: prod.nama,
+      satuan: prod.satuan || 'Pcs',
+      qty: 1,
+      harga_beli: Number(prod.harga_beli || 0),
+      master_harga_beli: Number(prod.harga_beli || 0),
+      master_harga_jual: Number(prod.harga_jual || 0),
+      diskonPersen: 0,
+      diskonRp: 0,
+      catatan: formType === 'RI' ? 'Kondisi Baik' : '',
+    };
 
     setPurchaseItemModal({
       isOpen: true,
       item: modalItem,
       formType,
-      index: existingIndex,
+      index: -1, // Selalu tambahkan baris baru agar item sama beda harga/catatan bisa masuk
     });
 
     setItemSearchQuery('');
@@ -517,52 +511,23 @@ export default function PurchaseModule({
   // Save changes from Item Detail Modal
   const handleSavePurchaseItemModal = (updatedItem) => {
     const { formType, index } = purchaseItemModal;
-    if (formType === 'PO') {
-      setPoForm((prev) => {
-        let newItems = [...prev.items];
-        if (index >= 0 && index < newItems.length) {
-          newItems[index] = updatedItem;
-        } else {
-          const existIdx = newItems.findIndex((it) => it.id === updatedItem.id);
-          if (existIdx >= 0) {
-            newItems[existIdx] = updatedItem;
-          } else {
-            newItems.push(updatedItem);
-          }
-        }
-        return { ...prev, items: newItems };
-      });
-    } else if (formType === 'RI') {
-      setRiForm((prev) => {
-        let newItems = [...prev.items];
-        if (index >= 0 && index < newItems.length) {
-          newItems[index] = updatedItem;
-        } else {
-          const existIdx = newItems.findIndex((it) => it.id === updatedItem.id);
-          if (existIdx >= 0) {
-            newItems[existIdx] = updatedItem;
-          } else {
-            newItems.push(updatedItem);
-          }
-        }
-        return { ...prev, items: newItems };
-      });
-    } else if (formType === 'FB') {
-      setPiForm((prev) => {
-        let newItems = [...prev.items];
-        if (index >= 0 && index < newItems.length) {
-          newItems[index] = updatedItem;
-        } else {
-          const existIdx = newItems.findIndex((it) => it.id === updatedItem.id);
-          if (existIdx >= 0) {
-            newItems[existIdx] = updatedItem;
-          } else {
-            newItems.push(updatedItem);
-          }
-        }
-        return { ...prev, items: newItems };
-      });
-    }
+    const setter = formType === 'PO' ? setPoForm : formType === 'RI' ? setRiForm : setPiForm;
+
+    setter((prev) => {
+      const newItems = [...prev.items];
+      if (index >= 0 && index < newItems.length) {
+        newItems[index] = {
+          ...updatedItem,
+          rowId: newItems[index]?.rowId || updatedItem.rowId || `${updatedItem.id}_${Date.now()}`,
+        };
+      } else {
+        const uniqueRowId =
+          updatedItem.rowId || `${updatedItem.id || 'item'}_${Date.now()}_${Math.random().toString(36).substring(2, 6)}`;
+        newItems.push({ ...updatedItem, rowId: uniqueRowId });
+      }
+      return { ...prev, items: newItems };
+    });
+
     setPurchaseItemModal((p) => ({ ...p, isOpen: false }));
   };
 
@@ -846,22 +811,26 @@ export default function PurchaseModule({
         .eq('penerimaan_id', id);
       if (dErr) throw dErr;
 
-      // 2. Kembalikan stok produk (kurangi kembali)
+      // 2. Kembalikan stok produk (agregasi per produk_id agar multi-baris SKU sama akurat)
       if (details && details.length > 0) {
+        const qtyByProd = {};
         for (const item of details) {
-          const prod = products.find((p) => p.id === item.produk_id);
+          qtyByProd[item.produk_id] = (qtyByProd[item.produk_id] || 0) + Number(item.qty || 0);
+        }
+        for (const [produkId, totalQty] of Object.entries(qtyByProd)) {
+          const prod = products.find((p) => p.id === produkId);
           const currentStok = Number(prod?.stok || 0);
-          const restoredStok = Math.max(0, currentStok - Number(item.qty || 0));
+          const restoredStok = Math.max(0, currentStok - totalQty);
 
           await supabase
             .from('produk')
             .update({ stok: restoredStok, updated_at: new Date().toISOString() })
-            .eq('id', item.produk_id);
+            .eq('id', produkId);
 
           await supabase.from('riwayat_stok').insert({
-            produk_id: item.produk_id,
+            produk_id: produkId,
             tipe: 'PENYESUAIAN_STOK',
-            qty: -Number(item.qty || 0),
+            qty: -totalQty,
             stok_akhir: restoredStok,
             keterangan: `Pembatalan / Penghapusan Penerimaan ${noDoc}`,
             no_referensi: noDoc,
@@ -1125,24 +1094,32 @@ export default function PurchaseModule({
           .eq('id', riForm.editingId);
         if (rErr) throw rErr;
 
-        // Sesuaikan stok persediaan berdasarkan selisih (qty baru - qty lama)
-        for (const item of riForm.items) {
-          const old = (oldDetails || []).find((o) => o.produk_id === item.id);
-          const oldQty = Number(old?.qty || 0);
-          const diff = Number(item.qty || 0) - oldQty;
+        // Sesuaikan stok persediaan berdasarkan selisih agregat per produk (qty baru - qty lama)
+        const oldQtyByProd = {};
+        for (const o of oldDetails || []) {
+          oldQtyByProd[o.produk_id] = (oldQtyByProd[o.produk_id] || 0) + Number(o.qty || 0);
+        }
+        const newQtyByProd = {};
+        for (const i of riForm.items) {
+          newQtyByProd[i.id] = (newQtyByProd[i.id] || 0) + Number(i.qty || 0);
+        }
+        const allProdIds = new Set([...Object.keys(oldQtyByProd), ...Object.keys(newQtyByProd)]);
+
+        for (const produkId of allProdIds) {
+          const diff = (newQtyByProd[produkId] || 0) - (oldQtyByProd[produkId] || 0);
 
           if (diff !== 0) {
-            const prod = products.find((p) => p.id === item.id);
+            const prod = products.find((p) => p.id === produkId);
             const currentStok = Number(prod?.stok || 0);
             const newStok = Math.max(0, currentStok + diff);
 
             await supabase
               .from('produk')
               .update({ stok: newStok, updated_at: new Date().toISOString() })
-              .eq('id', item.id);
+              .eq('id', produkId);
 
             await supabase.from('riwayat_stok').insert({
-              produk_id: item.id,
+              produk_id: produkId,
               tipe: 'PEMBELIAN',
               qty: diff,
               stok_akhir: newStok,
@@ -1200,11 +1177,15 @@ export default function PurchaseModule({
         }));
         await supabase.from('penerimaan_barang_detail').insert(details);
 
-        // Update Stok Fisik di Produk & Catat Riwayat Mutasi
+        // Update Stok Fisik di Produk & Catat Riwayat Mutasi (agregasi per produk_id)
+        const addedQtyByProd = {};
         for (const item of riForm.items) {
-          const prod = products.find((p) => p.id === item.id);
+          addedQtyByProd[item.id] = (addedQtyByProd[item.id] || 0) + Number(item.qty || 0);
+        }
+        for (const [produkId, totalQty] of Object.entries(addedQtyByProd)) {
+          const prod = products.find((p) => p.id === produkId);
           const currentStok = Number(prod?.stok || 0);
-          const newStok = currentStok + Number(item.qty || 0);
+          const newStok = currentStok + totalQty;
 
           await supabase
             .from('produk')
@@ -1212,12 +1193,12 @@ export default function PurchaseModule({
               stok: newStok,
               updated_at: new Date().toISOString(),
             })
-            .eq('id', item.id);
+            .eq('id', produkId);
 
           await supabase.from('riwayat_stok').insert({
-            produk_id: item.id,
+            produk_id: produkId,
             tipe: 'PEMBELIAN',
-            qty: Number(item.qty || 0),
+            qty: totalQty,
             stok_akhir: newStok,
             keterangan: `Penerimaan Barang Masuk via ${docNo} (SJ: ${riForm.supplierSJNo || '-'})`,
             no_referensi: docNo,
@@ -2753,7 +2734,7 @@ export default function PurchaseModule({
                     ) : (
                       poForm.items.map((item, idx) => (
                         <tr
-                          key={item.id}
+                          key={item.rowId || `${item.id}_${idx}`}
                           onClick={() => handleOpenItemRowModal(item, idx, 'PO')}
                           className="hover:bg-emerald-50/60 cursor-pointer transition-colors group"
                         >
@@ -3421,7 +3402,7 @@ export default function PurchaseModule({
                     ) : (
                       riForm.items.map((item, idx) => (
                         <tr
-                          key={item.id}
+                          key={item.rowId || `${item.id}_${idx}`}
                           onClick={() => handleOpenItemRowModal(item, idx, 'RI')}
                           className="hover:bg-emerald-50/60 cursor-pointer transition-colors group"
                         >
@@ -4088,7 +4069,7 @@ export default function PurchaseModule({
                     ) : (
                       piForm.items.map((item, idx) => (
                         <tr
-                          key={item.id}
+                          key={item.rowId || `${item.id}_${idx}`}
                           onClick={() => handleOpenItemRowModal(item, idx, 'FB')}
                           className="hover:bg-emerald-50/60 cursor-pointer transition-colors group"
                         >
