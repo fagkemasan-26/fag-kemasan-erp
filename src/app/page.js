@@ -24,6 +24,7 @@ import InventoryModule from '../components/InventoryModule';
 import ModernDatePicker from '../components/ModernDatePicker';
 import CustomerInlineTable from '../components/CustomerInlineTable';
 import DocumentPrintModal, { DEFAULT_PRINT_SETTINGS_PER_DOC } from '../components/DocumentPrintModal';
+import IncomeStatementPrintModal from '../components/IncomeStatementPrintModal';
 import DigitalSignaturePad from '../components/DigitalSignaturePad';
 import AccountFormModal from '../components/AccountFormModal';
 import CashVoucherPrintModal from '../components/CashVoucherPrintModal';
@@ -535,6 +536,7 @@ export default function EternalPackagingERPWorkspace() {
 
   // Modals & UI Controls
   const [printDoc, setPrintDoc] = useState(null);
+  const [isIncomeStatementPrintOpen, setIsIncomeStatementPrintOpen] = useState(false);
   const [isResetModalOpen, setIsResetModalOpen] = useState(false);
   const [resetIncludeProducts, setResetIncludeProducts] = useState(true);
   const [resetIncludeContacts, setResetIncludeContacts] = useState(true);
@@ -9510,11 +9512,11 @@ export default function EternalPackagingERPWorkspace() {
 
                   <button
                     type="button"
-                    onClick={() => window.print()}
-                    className="px-3 py-1.5 bg-[#0A3828] hover:bg-[#07291D] text-white rounded-lg text-xs font-bold transition flex items-center space-x-1.5 shadow-xs active:scale-95"
+                    onClick={() => setIsIncomeStatementPrintOpen(true)}
+                    className="px-3 py-1.5 bg-[#0A3828] hover:bg-[#07291D] text-white rounded-lg text-xs font-bold transition flex items-center space-x-1.5 shadow-xs active:scale-95 cursor-pointer"
                   >
                     <Printer className="w-3.5 h-3.5" />
-                    <span>Cetak Laporan</span>
+                    <span>Cetak / Ekspor PDF</span>
                   </button>
                 </div>
               </div>
@@ -9708,6 +9710,22 @@ export default function EternalPackagingERPWorkspace() {
         accounts={accounts}
         companySettings={companySettings}
         onSubmitPayment={handleSubmitDownPayment}
+      />
+
+      <IncomeStatementPrintModal
+        isOpen={isIncomeStatementPrintOpen}
+        onClose={() => setIsIncomeStatementPrintOpen(false)}
+        companySettings={companySettings}
+        totalOmzetPenjualan={totalOmzetPenjualan}
+        totalHPP={totalHPP}
+        totalLabaKotor={totalLabaKotor}
+        totalBebanOperasional={totalBebanOperasional}
+        totalLabaBersih={totalLabaBersih}
+        grossProfitMargin={grossProfitMargin}
+        netProfitMargin={netProfitMargin}
+        salesInvoicesCount={salesInvoices.length}
+        bebanAccounts={bebanAccounts}
+        accountBalances={accountBalances}
       />
 
       {/* ============================================================ */}
