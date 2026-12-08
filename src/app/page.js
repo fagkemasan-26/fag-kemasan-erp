@@ -9724,6 +9724,15 @@ export default function EternalPackagingERPWorkspace() {
         grossProfitMargin={grossProfitMargin}
         netProfitMargin={netProfitMargin}
         salesInvoicesCount={salesInvoices.length}
+        purchasesCount={purchases.length}
+        totalPembelianBayar={purchases.reduce((sum, p) => sum + Number(p.bayar || 0), 0)}
+        totalKasMasuk={accounts
+          .filter((a) => a.tipe_akun === 'Kas & Bank')
+          .reduce((sum, a) => sum + (accountBalances[a.id]?.totalDebit || 0), 0)}
+        totalKasBank={totalKasBank}
+        totalAsetPersediaan={totalAsetPersediaan}
+        totalPiutang={totalPiutang}
+        totalHutang={totalHutang}
         bebanAccounts={bebanAccounts}
         accountBalances={accountBalances}
       />

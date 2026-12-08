@@ -15,6 +15,13 @@ export default function IncomeStatementPrintModal({
   grossProfitMargin = '0.0',
   netProfitMargin = '0.0',
   salesInvoicesCount = 0,
+  purchasesCount = 0,
+  totalPembelianBayar = 0,
+  totalKasMasuk = 0,
+  totalKasBank = 0,
+  totalAsetPersediaan = 0,
+  totalPiutang = 0,
+  totalHutang = 0,
   bebanAccounts = [],
   accountBalances = {},
 }) {
@@ -266,6 +273,42 @@ export default function IncomeStatementPrintModal({
                     </span>
                   </div>
                 </div>
+
+                {/* 4. Rekonsiliasi Arus Kas Rekening & Posisi Stok */}
+                <div className="space-y-1 pt-2">
+                  <div className="bg-slate-100 px-3 py-1.5 rounded flex justify-between items-center font-black text-xs text-slate-900 border border-slate-300">
+                    <span className="uppercase tracking-wider">4. Ringkasan Arus Kas Rekening &amp; Posisi Aset</span>
+                    <span className="font-mono text-emerald-950">Saldo Rekening: Rp {totalKasBank.toLocaleString('id-ID')}</span>
+                  </div>
+                  <div className="px-3 divide-y divide-slate-100 text-xs">
+                    <div className="flex justify-between py-1.5 text-slate-700">
+                      <span>Total Uang Masuk dari Penjualan Pelanggan</span>
+                      <span className="font-mono font-semibold text-emerald-800">Rp {totalKasMasuk.toLocaleString('id-ID')}</span>
+                    </div>
+                    <div className="flex justify-between py-1.5 text-slate-700">
+                      <span>
+                        Pembayaran Pembelian Supplier ({purchasesCount} Faktur &bull; Sisa Hutang: Rp {totalHutang.toLocaleString('id-ID')})
+                      </span>
+                      <span className="font-mono font-semibold text-rose-800">(Rp {totalPembelianBayar.toLocaleString('id-ID')})</span>
+                    </div>
+                    <div className="flex justify-between py-1.5 text-slate-700">
+                      <span>Pembayaran Beban Operasional (Ongkir, Perlengkapan, Operasional)</span>
+                      <span className="font-mono font-semibold text-rose-800">(Rp {totalBebanOperasional.toLocaleString('id-ID')})</span>
+                    </div>
+                    <div className="flex justify-between py-1.5 font-bold text-slate-900 bg-slate-50/70 px-1 rounded">
+                      <span>Saldo Uang Tunai / Rekening Bank Saat Ini (1101-01 &amp; 1102-01)</span>
+                      <span className="font-mono text-emerald-950">Rp {totalKasBank.toLocaleString('id-ID')}</span>
+                    </div>
+                    <div className="flex justify-between py-1.5 text-slate-700">
+                      <span>Nilai Stok Barang Tersisa di Gudang (1104-01)</span>
+                      <span className="font-mono font-semibold text-slate-900">Rp {totalAsetPersediaan.toLocaleString('id-ID')}</span>
+                    </div>
+                    <div className="flex justify-between py-1.5 text-slate-700">
+                      <span>Sisa Piutang Pelanggan Belum Terbayar (1103-01)</span>
+                      <span className="font-mono font-semibold text-slate-900">Rp {totalPiutang.toLocaleString('id-ID')}</span>
+                    </div>
+                  </div>
+                </div>
               </div>
             </div>
 
@@ -280,8 +323,8 @@ export default function IncomeStatementPrintModal({
               </div>
               <div className="text-center min-w-[160px]">
                 <p className="text-slate-600 mb-14">Mengetahui / Disetujui Oleh,</p>
-                <p className="font-black text-slate-900 border-t border-slate-400 pt-1">
-                  {company.namaPemilik || 'Fauzan Ghani'}
+                <p className="font-black text-slate-900 border-t border-slate-400 pt-1 uppercase">
+                  {company.namaPerusahaan || 'FAG KEMASAN'}
                 </p>
                 <p className="text-[10px] text-slate-500">Owner / Pimpinan</p>
               </div>
